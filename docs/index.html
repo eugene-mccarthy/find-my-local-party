@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Find my local party: Green Party local parties in England and Wales</title>
+  <meta name="description" content="Find your Green Party local party in England or Wales by postcode, ward, constituency or council. See its area, its regional party, its website, its committee and its Green councillors.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;600;700;800&display=swap">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="styles.css?v=1">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="#/">Find my local party</a>
+      <form class="find" id="find" role="search">
+        <label for="find-q" class="visually-hidden">Search by postcode, local party, ward, constituency or council</label>
+        <input id="find-q" type="search" placeholder="Postcode, party, ward or council" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="find-list">
+        <button type="submit" class="btn bright">Find</button>
+        <ul id="find-list" class="find-list" role="listbox" aria-label="Matches" hidden></ul>
+        <p id="find-msg" class="find-msg" role="status"></p>
+      </form>
+      <nav class="header-links" aria-label="Site">
+        <a href="#/" data-nav="home">Local parties</a>
+        <a href="#/councillors" data-nav="councillors">Green councillors</a>
+        <a href="#/parties" data-nav="parties">A to Z</a>
+      </nav>
+    </div>
+  </header>
+
+  <div id="main">
+    <!-- Map views: local parties and Green councillors share one map -->
+    <div id="view-map" class="view">
+      <main class="wrap home">
+        <h1 id="map-title" class="visually-hidden">Green Party local parties in England and Wales</h1>
+        <div class="home-grid">
+          <div class="map-col">
+            <div class="map-tools">
+              <div class="map-style" role="group" aria-label="What the map shows">
+                <button type="button" data-layer="parties" aria-pressed="true">Local parties</button><button type="button" data-layer="councillors" aria-pressed="false">Green councillors</button>
+              </div>
+              <p id="map-count" class="map-count"></p>
+            </div>
+            <div id="map-slot" class="map-slot"></div>
+            <ul id="key" class="key" aria-label="Regional parties"></ul>
+          </div>
+          <aside class="side">
+            <section id="panel" class="panel" aria-live="polite"></section>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <!-- A local party's page -->
+    <div id="view-party" class="view" hidden></div>
+
+    <!-- Every local party, A to Z by region -->
+    <div id="view-parties" class="view" hidden></div>
+  </div>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Unofficial. Not run by the Green Party of England and Wales. If you are a member, your membership record tells you your local party for certain.</p>
+      <p>Local party areas, websites and contact links from the Green Party's <a href="https://greenparty.org.uk/get-involved/find-your-local-party/">local party finder</a>. Committees only where a local party publishes its own. Green councillors from <a href="https://democracyclub.org.uk">Democracy Club</a>, with contact details from council websites. Ward, council and constituency lookups from the ONS, Open Government Licence, contains OS data © Crown copyright and database right 2026. Postcodes you search are sent to the party's finder and to <a href="https://postcodes.io">postcodes.io</a> to look them up, and nowhere else. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org">OpenFreeMap</a>. Map drawn as in <a href="https://cadrify.org">Cadrify</a>.</p>
+      <p id="built"></p>
+    </div>
+  </footer>
+
+  <div id="map-home" hidden><div id="map" class="map" role="region" aria-label="Map of local party areas"></div></div>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="app.js?v=1" type="module"></script>
+</body>
+</html>
