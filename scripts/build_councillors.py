@@ -70,10 +70,14 @@ def boundaries(service, field, codes, cache):
     return {c: g for c, g in have.items() if g and c in codes}
 
 
+TITLES = {"mr", "mrs", "ms", "miss", "dr", "councillor", "mx", "prof", "professor", "rev", "sir", "dame", "obe", "mbe",
+          "cbe", "bem", "jp", "dl", "mp", "ms", "phd", "ma", "msc", "bsc", "ba", "frsa", "llb", "fca", "rn", "hon"}
+
+
 def name_key(name):
     """Forename initial and surname, for matching one source's names to another's."""
     words = [w for w in re.sub(r"[^a-z\- ]", " ", name.lower().replace("cllr", "")).split()
-             if w not in ("mr", "mrs", "ms", "miss", "dr", "councillor", "mx", "prof", "obe", "mbe")]
+             if w not in TITLES]
     return (words[0][0], words[-1]) if words else ("", "")
 
 
@@ -156,8 +160,8 @@ def main():
     added = dropped = with_contact = 0
     for org, c in contacts.items():
         listed = c.get("councillors") or []
-        if not c.get("host") or not listed:
-            continue
+        if not c.get("host"):
+            continue  # no council site read: Democracy Club's list stands
         mine = [w for w in wards.values() if w["org"] == org]
         keys = {name_key(m["name"]): m for m in listed}
         for w in mine:
@@ -176,7 +180,9 @@ def main():
         # Greens the council lists that Democracy Club did not have as elected Greens.
         council_name = mine[0]["council"] if mine else c.get("council")
         for m in keys.values():
-            if not m.get("ward"):
+            # Only someone whose own party is Green: not an independent in a Green-named group.
+            own = (m.get("party") or "").split(" / ")[0].lower()
+            if not m.get("ward") or "green" not in own or "independent" in own or "alliance" in own:
                 continue
             w = next((w for w in mine if tidy_ward(w["name"]) == tidy_ward(m["ward"])), None)
             if not w:
@@ -184,7 +190,7 @@ def main():
                 if not code:
                     continue
                 w = wards.setdefault(code, {"code": code, "name": ons_wards[code][0], "council": council_name, "org": org, "councillors": []})
-            w["councillors"].append({"name": m["name"], **{f: m[f] for f in ("email", "phone", "url") if m.get(f)}})
+            w["councillors"].append({"name": re.sub(r"^(councillor|cllr)\.?\s+", "", m["name"].strip(), flags=re.I), **{f: m[f] for f in ("email", "phone", "url") if m.get(f)}})
             added += 1
             with_contact += bool(m.get("email") or m.get("phone"))
     wards = {k: w for k, w in wards.items() if w["councillors"]}

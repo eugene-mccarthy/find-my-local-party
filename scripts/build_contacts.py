@@ -5,14 +5,16 @@
 Councils come from the Democracy Club export of every Green ever elected
 (.cache/dc-green-elected.csv): each local election since May 2021 names one council, by its
 Democracy Club slug (local.<slug>.<date>). Official names come from Democracy Club's
-organisations API.
+organisations API; councils it marks as abolished (Cumbria) are listed with host null.
 
 For each council the script finds a modern.gov host. The GOV.UK local-authority API gives the
-council's homepage and so its domain; usual modern.gov host names on that domain are tried
-(democracy., moderngov., committees., ... and <name>.moderngov.co.uk), then the homepage and its
-councillors page are read for links to modern.gov pages (mgMemberIndex.aspx and the like). A host
-counts when /mgWebService.asmx/GetCouncillorsByWard answers with XML. Councils on other systems
-(CMIS, Jadu, their own pages) are recorded with host null and are not scraped.
+council's homepage and so its domain. The homepage and up to four of its council pages are read
+for links to modern.gov pages (mgMemberIndex.aspx and the like, also in redirect scripts), then
+usual host names on the domain are tried (democracy., moderngov., edemocracy., ... and
+<name>.moderngov.co.uk). A host counts when /mgWebService.asmx/GetCouncillorsByWard answers with
+XML. Councils on other systems (CMIS, Jadu, their own pages), and sites that refuse the request,
+are recorded with host null and are not scraped. When two councils share one site (Adur and
+Worthing), each keeps only councillors in its own wards, from Democracy Club's ward lists.
 
 From GetCouncillorsByWard it keeps councillors whose party or group mentions "Green", and for
 each only: name as given, ward, party (and group, when different), the work email, the work
@@ -29,6 +31,7 @@ Writes .cache/contacts.json:
 """
 
 import csv
+import datetime
 import hashlib
 import json
 import os
@@ -50,11 +53,15 @@ UA = {"User-Agent": "find-my-local-party"}
 TIMEOUT = 15
 WORKERS = 4  # one council per worker, its requests in turn: at most 4 requests at once
 SINCE = "2021-05-01"
+TODAY = datetime.date.today().isoformat()
 SSL = ssl.create_default_context()
 SERVICE = "/mgWebService.asmx/GetCouncillorsByWard"
-PREFIXES = ["democracy", "moderngov", "committees", "councillors", "mgov", "democratic",
-            "democraticservices", "meetings", "modgov", "councilmeetings", "decisions"]
-MG_LINK = re.compile(r"https?://([a-z0-9.-]+)/(?:[a-z0-9_/-]*/)?(?:mg[A-Za-z]+|ie[A-Za-z]+)\.aspx", re.I)
+PREFIXES = ["democracy", "moderngov", "committees", "councillors", "mgov", "democratic", "edemocracy",
+            "democraticservices", "meetings", "modgov", "minutes", "www.minutes", "mycouncil",
+            "decisionmaking", "committeeadmin", "councilmeetings", "decisions"]
+MG_LINK = re.compile(r"https?://[a-z0-9.-]+/(?:[a-z0-9_/-]*/)?(?:mg|ie)[A-Za-z]+\.aspx", re.I)
+PAGE_WORDS = r"councillor|democra|committee|meetings|your-council|council-and"
+HOST_WORDS = r"democra|moderngov|modgov|mgov|committee|councillor|decision|minutes|meeting|mycouncil|cmtt"
 # GOV.UK slugs that Democracy Club spells differently (checked December 2026).
 GOVUK_ALIASES = {
     "county-durham": ["durham"],
@@ -99,26 +106,47 @@ def get_json(url):
 
 
 def councils():
-    """Democracy Club slugs of every council with a Green elected since SINCE."""
+    """Democracy Club slug -> wards where a Green was elected since SINCE, for every such council."""
+    out = {}
     with open(SOURCE, newline="", encoding="utf-8") as f:
-        return sorted({r["election_id"].split(".")[1] for r in csv.DictReader(f)
-                       if r["election_id"].startswith("local.") and r["election_date"] >= SINCE})
+        for r in csv.DictReader(f):
+            if r["election_id"].startswith("local.") and r["election_date"] >= SINCE:
+                out.setdefault(r["election_id"].split(".")[1], set()).add(r["post_label"])
+    return dict(sorted(out.items()))
 
 
-def dc_names():
-    """slug -> official name, preferring the current organisation when a slug was reused."""
-    names, url, seen = {}, "https://elections.democracyclub.org.uk/api/organisations/?limit=100", set()
+def ward_key(name):
+    """Loose ward name: 'St Nicolas Ward, Shoreham-by-Sea' and 'Acle (BDC)' -> 'stnicolas', 'acle'."""
+    name = re.sub(r"\(.*?\)|,.*$", "", (name or "").lower().replace("&", " and "))
+    return re.sub(r"[^a-z]", "", re.sub(r"\b(and|ward|the|division)\b", "", name))
+
+
+def dc_councils():
+    """slug -> Democracy Club local-authority record, the current one when a slug was reused."""
+    orgs, url, seen = {}, "https://elections.democracyclub.org.uk/api/organisations/?limit=100", set()
     while url and url not in seen:
         seen.add(url)
         page = get_json(url)
         if not page:
             break
         for o in page["results"]:
+            if o["organisation_type"] != "local-authority":  # police forces share some slugs
+                continue
             rank = o["end_date"] or "9999"  # current organisations win, then the latest
-            if o["slug"] not in names or rank > names[o["slug"]][1]:
-                names[o["slug"]] = (o["official_name"], rank)
+            if o["slug"] not in orgs or rank > (orgs[o["slug"]]["end_date"] or "9999"):
+                orgs[o["slug"]] = o
         url = (page.get("next") or "").replace("http://", "https://") or None
-    return {k: v[0] for k, v in names.items()}
+    return orgs
+
+
+def dc_wards(org):
+    """Ward names of a council's current boundaries, from Democracy Club."""
+    sets = get_json(org["divisionsets_url"].replace("http://", "https://")) or {}
+    current = sorted(sets.get("results", []), key=lambda d: (d["end_date"] is None, d["start_date"]))
+    if not current:
+        return set()
+    detail = get_json(current[-1]["url"].replace("http://", "https://")) or {}
+    return {ward_key(d["name"]) for d in detail.get("divisions", [])}
 
 
 def govuk_variants(slug):
@@ -156,17 +184,42 @@ def is_moderngov(host):
         return None
 
 
-def links_to_moderngov(url):
-    """Hosts of modern.gov pages linked from a page, plus the page's councillors link."""
+def page_links(url):
+    """Absolute links on a page, and where the page itself ended up (none if it cannot be read)."""
     rec = cached_get(url)
-    html = rec.get("body") or ""
-    hosts = [h.lower() for h in MG_LINK.findall(html)]
-    more = None
-    for href in re.findall(r'href="([^"]+)"', html):
-        if re.search(r"councillor|your-council|democracy", href, re.I) and not href.startswith("mailto"):
-            more = urllib.parse.urljoin(rec.get("final") or url, href)
+    base = rec.get("final") or url
+    links = [urllib.parse.urljoin(base, h) for h in re.findall(r'href=["\']([^"\'#]+)', rec.get("body") or "")
+             if not h.startswith(("mailto:", "tel:", "javascript:"))]
+    # modern.gov addresses written anywhere, such as a script that redirects
+    links += MG_LINK.findall(rec.get("body") or "")
+    return links + ([base] if base != url else [])
+
+
+def linked_hosts(home):
+    """Likely modern.gov hosts linked from the homepage or from up to four of its council pages.
+
+    Links to modern.gov pages (mg*.aspx, ie*.aspx) count wherever they point (shared services
+    run one site for two councils) when the host is on the council's domain, on moderngov.co.uk
+    or carries the council's name (so a district's link to its county's site is not taken); other
+    links only when they stay on the council's domain and the host name looks like a democracy site."""
+    dom = domain_of(home)
+    own = dom.split(".")[0]
+    pages, hosts = [home], []
+    links = page_links(home)
+    ranked = sorted({u for u in links if domain_of(u) == dom and re.search(PAGE_WORDS, u, re.I)},
+                    key=lambda u: (not re.search("councillor", u, re.I), len(u)))
+    for url in [home] + ranked[:4]:
+        found = links if url == home else page_links(url)
+        for u in found:
+            host = (urllib.parse.urlsplit(u).hostname or "").lower()
+            if not host or "cmis" in host:
+                continue
+            mine = host.endswith("." + dom) or host.endswith(".moderngov.co.uk") or own in host
+            if mine and (MG_LINK.match(u) or re.search(HOST_WORDS, host)):
+                hosts.append(host)
+        if hosts:
             break
-    return list(dict.fromkeys(hosts)), more
+    return list(dict.fromkeys(hosts))
 
 
 def find_host(slug, home):
@@ -187,12 +240,9 @@ def find_host(slug, home):
         if guess not in domains:
             domains.append(guess)
     names = list(dict.fromkeys([d.split(".")[0] for d in domains] + [slug.replace("-", "")]))
-    # 1. links from the homepage and its councillors page
+    # 1. hosts linked from the council's own pages
     if home:
-        hosts, more = links_to_moderngov(home)
-        if not hosts and more and domain_of(more) == domain_of(home):
-            hosts, _ = links_to_moderngov(more)
-        for h in hosts:
+        for h in linked_hosts(home):
             if (found := attempt(h)):
                 return found
     # 2. usual host names on the council's domain, then hosted modern.gov
@@ -239,21 +289,42 @@ def greens(host, root):
     return out
 
 
-def build(slug, names):
+def build(slug, orgs, green_wards):
+    org = orgs.get(slug) or {}
+    result = {"council": org.get("official_name") or slug, "host": None, "councillors": []}
+    if org.get("end_date") and org["end_date"] < TODAY:  # abolished: its Greens sit elsewhere now
+        result["_ward_match"] = None
+        print(f"  {slug:40} abolished {org['end_date']}", file=sys.stderr)
+        return slug, result
     home = homepage(slug)
     host, root = find_host(slug, home)
-    result = {"council": names.get(slug) or slug, "host": host,
-              "councillors": greens(host, root) if root is not None else []}
+    result.update(host=host, councillors=greens(host, root) if root is not None else [])
+    # sanity check, not written out: do the site's wards include any Democracy Club Green ward?
+    site_wards = {ward_key(w.findtext("wardtitle")) for w in root.iter("ward")} if root is not None else set()
+    result["_ward_match"] = bool(site_wards & {ward_key(w) for w in green_wards})
     print(f"  {slug:40} {host or '-':45} {len(result['councillors'])}", file=sys.stderr)
     return slug, result
 
 
 def main():
-    slugs = councils()
-    names = dc_names()
-    print(f"{len(slugs)} councils", file=sys.stderr)
+    wards = councils()
+    orgs = dc_councils()
+    print(f"{len(wards)} councils", file=sys.stderr)
     with ThreadPoolExecutor(WORKERS) as pool:
-        results = dict(pool.map(lambda s: build(s, names), slugs))
+        results = dict(pool.map(lambda s: build(s, orgs, wards[s]), wards))
+    # Two councils sharing one site (Adur and Worthing, say): keep each council's own wards.
+    shared = {}
+    for s, r in results.items():
+        if r["host"]:
+            shared.setdefault(r["host"].lower(), []).append(s)
+    for host, slugs in shared.items():
+        if len(slugs) > 1:
+            for s in slugs:
+                own = dc_wards(orgs[s])
+                results[s]["councillors"] = [c for c in results[s]["councillors"]
+                                             if ward_key(c["ward"]) in own]
+    mismatched = [s for s, r in results.items() if r.pop("_ward_match") is False and r["host"]]
+    abolished = [s for s in results if (orgs.get(s) or {}).get("end_date") and orgs[s]["end_date"] < TODAY]
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=1)
 
@@ -262,7 +333,18 @@ def main():
     print(f"\n{len(found)}/{len(results)} councils have a modern.gov host")
     print(f"{len(cllrs)} Green councillors, {sum(1 for c in cllrs if c['email'])} with an email, "
           f"{sum(1 for c in cllrs if c['phone'])} with a phone")
-    print("No host: " + ", ".join(s for s, r in results.items() if not r["host"]))
+    print("No host: " + ", ".join(s for s, r in results.items() if not r["host"] and s not in abolished))
+    print("Abolished, skipped: " + ", ".join(abolished))
+    print("Shared sites, split by ward: " + "; ".join(
+        f"{h} ({', '.join(v)})" for h, v in shared.items() if len(v) > 1))
+    print("Host but no Green on it: " + ", ".join(
+        s for s, r in results.items() if r["host"] and not r["councillors"]))
+    print("Host whose wards match no Democracy Club Green ward (check it): " + ", ".join(mismatched))
+    labels = {}
+    for r in results.values():
+        for c in r["councillors"]:
+            labels[c["party"]] = labels.get(c["party"], 0) + 1
+    print("Party labels: " + "; ".join(f"{k} ({v})" for k, v in sorted(labels.items(), key=lambda kv: -kv[1])))
     print(f"Wrote {os.path.relpath(OUT, ROOT)}")
 
 
