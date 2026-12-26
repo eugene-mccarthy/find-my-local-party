@@ -96,17 +96,19 @@ function route(soft) {
   const mode = page === "councillors" ? "councillors" : "parties";
   $(`[data-nav="${mode === "councillors" ? "councillors" : "home"}"]`).setAttribute("aria-current", "page");
   setMode(mode);
-  if (mode === "councillors" && arg && S.cllrs) selectWard(arg, true);
-  else if (mode === "parties" && soft !== true && !S.selected) homePanel();
+  if (mode === "councillors" && !arg) selectWard(null);
+  else if (mode === "councillors" && S.cllrs) selectWard(arg, true);
+  else if (mode === "parties" && soft !== true && !S.selected) hideCard();
   document.title = mode === "councillors" ? "Green councillors map: Find my local party" : "Find my local party: Green Party local parties in England and Wales";
-  if (page === "party") { $("#panel").innerHTML = `<p class="empty">We couldn't find that local party. Try the search box or the <a href="#/parties">A to Z</a>.</p>`; }
+  if (page === "party") { showCard(`<p class="empty">We couldn't find that local party. Try the search box or the <a href="#/parties">A to Z</a>.</p>`); }
 }
 
 // ---------- Map ----------
 function placeMap(slot) {
   const m = $("#map");
   if (m.parentElement !== slot) slot.appendChild(m);
-  if (S.map) requestAnimationFrame(() => S.map.resize());
+  // Straight away, not next frame: whatever fits the map next needs its new size.
+  if (S.map) S.map.resize();
 }
 
 function regionColourExpr() {
@@ -123,8 +125,9 @@ function setupMap() {
   }
   placeMap($("#map").parentElement.id === "map-home" ? (S.pageSlug ? $("#party-map") : $("#map-slot")) : $("#map").parentElement);
   const map = new maplibregl.Map({
+    // maxBounds is wide on purpose: narrower than the view and the map zooms in, cutting off the south.
     container: "map", style: "https://tiles.openfreemap.org/styles/positron", bounds: EW, fitBoundsOptions: { padding: 10 },
-    maxBounds: [[-12, 48.5], [6, 57.5]], attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false,
+    maxBounds: [[-19, 48.5], [15, 57.5]], attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false,
   });
   map.touchZoomRotate.disableRotation();
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
@@ -242,9 +245,18 @@ function paintSelected() {
   map.setFilter("party-sel", ["==", ["get", "slug"], S.selected || ""]);
 }
 
+// Room the open card takes from the map: on the left, or along the bottom on a narrow screen.
+function cardSpace() {
+  const card = $("#panel");
+  if (S.pageSlug || card.hidden) return { left: 0, bottom: 0 };
+  return matchMedia("(min-width: 701px)").matches ? { left: card.offsetWidth + 16, bottom: 0 } : { left: 0, bottom: card.offsetHeight + 8 };
+}
+
 function fitTo(bbox, pad = 40) {
   if (!S.map || !bbox) return;
-  S.map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding: pad, maxZoom: 12.5, duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 700 });
+  const { left, bottom } = cardSpace();
+  const padding = { top: pad, right: pad, bottom: pad + bottom, left: pad + left };
+  S.map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding, maxZoom: 12.5, duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 700 });
 }
 
 function unionBox(boxes) {
@@ -289,19 +301,23 @@ function regionTag(p) {
   return `<span class="region-tag"><span class="sw" style="--c:${r.colour}"></span>${name}${r.national ? " (national party)" : ""}</span>`;
 }
 
-function homePanel() {
-  const n = S.parties.length;
-  $("#panel").innerHTML = `
-    <h2>Find your local Green Party</h2>
-    <p class="lede">Every part of England and Wales has a Green Party local party. Find yours to get involved, volunteer or stand for election.</p>
-    <ol class="panel-steps">
-      <li>Type your postcode in the search box at the top.</li>
-      <li>Or search for a ward, constituency, council or local party.</li>
-      <li>Or select an area on the map.</li>
-    </ol>
-    <p class="sub">${n} local parties, each part of a regional party, or of the Wales Green Party in Wales. Thick lines on the map mark where one regional party ends and the next begins.</p>
-    <div class="actions"><a class="btn line" href="#/councillors">Green councillors map</a><a class="btn line" href="#/parties">Every party A to Z</a></div>`;
+// The card over the map: only there once an area or ward is chosen.
+function showCard(html) {
+  $("#panel-body").innerHTML = html;
+  $("#panel").hidden = false;
+  $("#panel").scrollTop = 0;
 }
+function hideCard() {
+  $("#panel").hidden = true;
+  $("#panel-body").innerHTML = "";
+}
+$("#panel-close").addEventListener("click", () => {
+  hideCard();
+  if (S.mode === "councillors") { location.hash = "#/councillors"; return; }
+  S.selected = null; S.match = null;
+  paintSelected();
+  if (location.hash.length > 2) location.hash = "#/";
+});
 
 const LINK_LABELS = { website: "Website", email: "Email", facebook: "Facebook", x: "X", instagram: "Instagram", bluesky: "Bluesky" };
 function linkList(links) {
@@ -313,11 +329,11 @@ function linkList(links) {
 }
 
 function partyPanel(p) {
-  if (!p) return homePanel();
+  if (!p) return hideCard();
   const m = S.match && S.match.slug === p.slug ? S.match : null;
   const councils = p.councils.filter((c) => c[2] >= 0.5).map((c) => c[1]);
   const nC = S.wardsByParty.get(p.slug)?.reduce((a, w) => a + w.councillors.length, 0) || 0;
-  $("#panel").innerHTML = `
+  showCard(`
     ${m ? `<p class="sub" style="margin-top:0">${m.note}</p>` : ""}
     <h2>${esc(p.name)}</h2>
     <p class="sub">${regionTag(p)}</p>
@@ -328,7 +344,7 @@ function partyPanel(p) {
       <dt>Green councillors</dt><dd>${S.cllrs ? nC : "Loading"}</dd>
     </dl>
     ${m?.others?.length ? `<div class="also">Also covering part of ${esc(m.place)}:<ul>${m.others.map(([s, sh]) => `<li><a href="#/party/${s}">${esc(S.bySlug.get(s)?.name)}</a> (${pct(sh)})</li>`).join("")}</ul></div>` : ""}
-    <div class="actions" style="margin-top:18px"><a class="btn" href="#/party/${p.slug}">Open the party page</a></div>`;
+    <div class="actions" style="margin-top:18px"><a class="btn" href="#/party/${p.slug}">Open the party page</a></div>`);
 }
 
 function selectParty(slug, { fly = true } = {}) {
@@ -340,17 +356,8 @@ function selectParty(slug, { fly = true } = {}) {
 }
 
 function councillorPanel() {
-  const c = S.cllrs;
-  const reps = c?.reps || [];
-  const mps = reps.filter((r) => r.role === "MP");
-  $("#panel").innerHTML = c ? `
-    <h2>Green councillors</h2>
-    <p class="lede"><span class="big-number">${c.count.toLocaleString("en-GB")}</span><br>Green councillors in ${c.wards.length.toLocaleString("en-GB")} wards and divisions</p>
-    <p class="sub">Select a green ward on the map to see its councillors and how to contact them. Pale areas show the local party boundaries underneath.</p>
-    ${mps.length ? `<h3>Green MPs</h3><ul class="reps">${mps.map((r) => `<li><strong>${esc(r.name)}</strong><br><span class="small">${esc(r.area)}${r.party ? `, <a href="#/party/${r.party}">${esc(S.bySlug.get(r.party)?.name)}</a>` : ""}</span></li>`).join("")}</ul>` : ""}
-    <p class="small" style="margin-top:16px">From election results gathered by Democracy Club and from council websites. Someone who has stood down or changed party since may still show.</p>`
-    : `<p class="empty">Loading councillors.</p>`;
-  $("#map-count").textContent = c ? `${c.count.toLocaleString("en-GB")} Green councillors` : "";
+  hideCard();
+  $("#map-count").textContent = S.cllrs ? `${S.cllrs.count.toLocaleString("en-GB")} Green councillors` : "Loading councillors";
 }
 
 function cllrItem(c) {
@@ -373,13 +380,13 @@ function selectWard(id, fly) {
   S.selWard = w ? id : null;
   if (!w) return councillorPanel();
   const p = S.bySlug.get(w.party);
-  $("#panel").innerHTML = `
+  showCard(`
     <p class="sub" style="margin-top:0"><a href="#/councillors">All Green councillors</a></p>
     <h2>${esc(w.name)}</h2>
     <p class="sub">${esc(w.council)}</p>
     <ul class="cllrs">${w.councillors.map(cllrItem).join("")}</ul>
-    ${p ? `<p class="also">Local party: <a href="#/party/${p.slug}">${esc(p.name)}</a></p>` : ""}`;
-  if (fly && w.centre && map) map.easeTo({ center: w.centre, zoom: Math.max(map.getZoom(), 11.5), duration: 700 });
+    ${p ? `<p class="also">Local party: <a href="#/party/${p.slug}">${esc(p.name)}</a></p>` : ""}`);
+  if (fly && w.centre && map) map.easeTo({ center: w.centre, offset: [cardSpace().left / 2, -cardSpace().bottom / 2], zoom: Math.max(map.getZoom(), 11.5), duration: 700 });
 }
 
 // ---------- Key ----------
@@ -411,6 +418,8 @@ function renderParty(p, keepScroll) {
   const regionLine = r ? (r.national
     ? `Part of the ${r.website ? `<a href="${esc(r.website)}" rel="noopener">${esc(r.name)}</a>` : esc(r.name)}, the national party for Wales`
     : `Part of the ${r.website ? `<a href="${esc(r.website)}" rel="noopener">${esc(r.name)}</a>` : esc(r.name)}`) : "";
+  // The map may be inside the page about to be replaced: move it out first.
+  placeMap($("#map-home"));
   $("#view-party").innerHTML = `
     <section class="party-hero">
       <div class="wrap">
@@ -674,5 +683,5 @@ $("#find").addEventListener("submit", async (e) => {
 
 init().catch((e) => {
   console.error(e);
-  $("#panel").innerHTML = `<p class="empty">The site's data didn't load. Try reloading the page.</p>`;
+  showCard(`<p class="empty">The site's data didn't load. Try reloading the page.</p>`);
 });
